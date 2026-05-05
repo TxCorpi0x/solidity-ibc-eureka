@@ -973,6 +973,43 @@ test-e2e-eureka testname:
 	@echo "Running {{testname}} test..."
 	just test-e2e TestWithIbcEurekaTestSuite/{{testname}}
 
+# Run a fast local deployment smoke demo for Eureka (Anvil + Cosmos + mock prover).
+[group('demo')]
+demo-eureka-deploy:
+  @echo "Running Eureka fast-local deploy demo..."
+  ETH_TESTNET_TYPE=anvil ETH_LC_ON_COSMOS=dummy COSMOS_LC_ON_ETH=sp1 SP1_PROVER=mock RUST_LOG=info just test-e2e-eureka Test_Deploy
+
+# Start and hold a fast local Eureka stack for terminal-driven manual relay commands.
+# Keep this running in one terminal, and run demo-eureka-manual-relay from another.
+[group('demo')]
+demo-eureka-bootstrap: clean-foundry install-relayer
+  @echo "Starting Eureka fast-local bootstrap hold (Ctrl+C to stop)..."
+  cd e2e/interchaintestv8 && EUREKA_MANUAL_BOOTSTRAP=true ETH_TESTNET_TYPE=anvil ETH_LC_ON_COSMOS=dummy COSMOS_LC_ON_ETH=sp1 SP1_PROVER=mock RUST_LOG=info go test -v -run '^TestWithIbcEurekaTestSuite/Test_ManualRelayBootstrapHold$' -timeout 0
+
+# Run a fast local Ethereum -> Cosmos -> Ethereum ICS20 transfer demo.
+[group('demo')]
+demo-eureka-eth-to-cosmos:
+  @echo "Running Eureka fast-local Ethereum -> Cosmos -> Ethereum demo..."
+  ETH_TESTNET_TYPE=anvil ETH_LC_ON_COSMOS=dummy COSMOS_LC_ON_ETH=sp1 SP1_PROVER=mock RUST_LOG=info just test-e2e-eureka Test_ICS20TransferERC20TokenfromEthereumToCosmosAndBack
+
+# Run a fast local Cosmos -> Ethereum -> Cosmos ICS20 transfer demo.
+[group('demo')]
+demo-eureka-cosmos-to-eth:
+  @echo "Running Eureka fast-local Cosmos -> Ethereum -> Cosmos demo..."
+  ETH_TESTNET_TYPE=anvil ETH_LC_ON_COSMOS=dummy COSMOS_LC_ON_ETH=sp1 SP1_PROVER=mock RUST_LOG=info just test-e2e-eureka Test_ICS20TransferNativeCosmosCoinsToEthereumAndBack
+
+# Run the complete fast local Eureka demo sequence end to end.
+[group('demo')]
+demo-eureka-all:
+  just demo-eureka-deploy
+  just demo-eureka-eth-to-cosmos
+  just demo-eureka-cosmos-to-eth
+
+# Run the manual relay helper CLI from repo root.
+[group('demo')]
+demo-eureka-manual-relay *ARGS:
+  cd e2e/interchaintestv8 && go run ./cmd/manual_relay {{ARGS}}
+
 # Run any e2e test in the RelayerTestSuite. For example, `just test-e2e-relayer Test_RelayerInfo`
 [group('test')]
 test-e2e-relayer testname:

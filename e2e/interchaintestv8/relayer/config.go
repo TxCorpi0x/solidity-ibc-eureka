@@ -7,6 +7,8 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"text/template"
 	"time"
 
@@ -296,13 +298,63 @@ func DefaultAggregatorConfig() AggregatorConfig {
 	}
 }
 
+func resolveRepoRoot() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+
+	current := cwd
+	for range 10 {
+		if stat, statErr := os.Stat(filepath.Join(current, "programs", "sp1-programs")); statErr == nil && stat.IsDir() {
+			return current
+		}
+
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+
+		current = parent
+	}
+
+	return cwd
+}
+
+func resolveSP1ReleaseDir(repoRoot string) string {
+	baseDir := filepath.Join(repoRoot, "programs", "sp1-programs", "target", "elf-compilation")
+	riscv32ReleaseDir := filepath.Join(baseDir, "riscv32im-succinct-zkvm-elf", "release")
+	if stat, err := os.Stat(riscv32ReleaseDir); err == nil && stat.IsDir() {
+		return riscv32ReleaseDir
+	}
+
+	entries, err := os.ReadDir(baseDir)
+	if err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.Contains(entry.Name(), "riscv32") {
+				continue
+			}
+
+			releaseDir := filepath.Join(baseDir, entry.Name(), "release")
+			if stat, err := os.Stat(releaseDir); err == nil && stat.IsDir() {
+				return releaseDir
+			}
+		}
+	}
+
+	return riscv32ReleaseDir
+}
+
 // DefaultSP1ProgramPaths returns the default paths for SP1 program ELF files
 func DefaultSP1ProgramPaths() SP1ProgramPaths {
+	repoRoot := resolveRepoRoot()
+	releaseDir := resolveSP1ReleaseDir(repoRoot)
+
 	return SP1ProgramPaths{
-		UpdateClient:              "./programs/sp1-programs/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/sp1-ics07-tendermint-update-client",
-		Membership:                "./programs/sp1-programs/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/sp1-ics07-tendermint-membership",
-		UpdateClientAndMembership: "./programs/sp1-programs/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/sp1-ics07-tendermint-uc-and-membership",
-		Misbehaviour:              "./programs/sp1-programs//target/elf-compilation/riscv32im-succinct-zkvm-elf/release/sp1-ics07-tendermint-misbehaviour",
+		UpdateClient:              filepath.Join(releaseDir, "sp1-ics07-tendermint-update-client"),
+		Membership:                filepath.Join(releaseDir, "sp1-ics07-tendermint-membership"),
+		UpdateClientAndMembership: filepath.Join(releaseDir, "sp1-ics07-tendermint-uc-and-membership"),
+		Misbehaviour:              filepath.Join(releaseDir, "sp1-ics07-tendermint-misbehaviour"),
 	}
 }
 

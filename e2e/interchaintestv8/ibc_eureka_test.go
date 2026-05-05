@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,6 +116,10 @@ func (s *IbcEurekaTestSuite) getEthLcClientIDOnCosmos() string {
 		return testvalues.FirstAttestationsClientID
 	}
 	return testvalues.FirstWasmClientID
+}
+
+func txHashHex(txHash []byte) string {
+	return "0x" + hex.EncodeToString(txHash)
 }
 
 // SetupSuite calls the underlying IbcEurekaTestSuite's SetupSuite method
@@ -522,6 +527,120 @@ func (s *IbcEurekaTestSuite) Test_Deploy() {
 	s.DeployTest(ctx, proofType)
 }
 
+// Test_ManualRelayBootstrapHold starts the local Eureka stack and keeps it running
+// so manual relay commands can be executed from another terminal.
+func (s *IbcEurekaTestSuite) Test_ManualRelayBootstrapHold() {
+	if os.Getenv("EUREKA_MANUAL_BOOTSTRAP") != "true" {
+		s.T().Skip("Set EUREKA_MANUAL_BOOTSTRAP=true to run this hold-mode bootstrap test")
+	}
+
+	ctx := context.Background()
+	proofType := types.GetEnvProofType()
+	s.SetupSuite(ctx, proofType)
+
+	eth, simd := s.Eth.Chains[0], s.Cosmos.Chains[0]
+	cosmosSender := s.Cosmos.Users[0]
+	ethSenderAddress := crypto.PubkeyToAddress(s.key.PublicKey).Hex()
+	ethSenderPrivateKey := hex.EncodeToString(crypto.FromECDSA(s.key))
+	ethSubmitterAddress := crypto.PubkeyToAddress(s.EthRelayerSubmitter.PublicKey).Hex()
+	ethSubmitterPrivateKey := hex.EncodeToString(crypto.FromECDSA(s.EthRelayerSubmitter))
+	cosmosSenderAddress := cosmosSender.FormattedAddress()
+	cosmosSenderMnemonic := cosmosSender.Mnemonic()
+	cosmosSubmitterAddress := s.SimdRelayerSubmitter.FormattedAddress()
+	cosmosSubmitterMnemonic := s.SimdRelayerSubmitter.Mnemonic()
+	relayerGRPC := relayer.DefaultRelayerGRPCAddress()
+	cosmosGRPC := simd.GetHostGRPCAddress()
+	cosmosChainID := simd.Config().ChainID
+	ethRPC := eth.RPC
+	ethChainID := eth.ChainID.String()
+	ethClientID := testvalues.CustomClientID
+	cosmosClientID := s.getEthLcClientIDOnCosmos()
+
+	s.T().Logf(
+		"[demo][manual_bootstrap][warning] component=test_runner note=local_test_credentials_follow_do_not_use_in_production",
+	)
+
+	s.T().Logf(
+		"[demo][manual_bootstrap][ready] component=test_runner eth_rpc=%s eth_chain=%s cosmos_grpc=%s cosmos_chain=%s relayer_grpc=%s",
+		ethRPC,
+		ethChainID,
+		cosmosGRPC,
+		cosmosChainID,
+		relayerGRPC,
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][clients] component=test_runner eth_client=%s cosmos_client=%s",
+		ethClientID,
+		cosmosClientID,
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][contracts] component=test_runner ics26=%s ics20=%s erc20=%s",
+		s.contractAddresses.Ics26Router,
+		s.contractAddresses.Ics20Transfer,
+		s.contractAddresses.Erc20,
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][eth_user] component=test_runner address=%s private_key=%s",
+		ethSenderAddress,
+		ethSenderPrivateKey,
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][eth_submitter] component=test_runner address=%s private_key=%s",
+		ethSubmitterAddress,
+		ethSubmitterPrivateKey,
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][cosmos_user] component=test_runner address=%s mnemonic=%q",
+		cosmosSenderAddress,
+		cosmosSenderMnemonic,
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][cosmos_submitter] component=test_runner address=%s mnemonic=%q",
+		cosmosSubmitterAddress,
+		cosmosSubmitterMnemonic,
+	)
+
+	// Print a copy-paste-ready env block for terminal-driven manual relay flows.
+	fmt.Println("[demo][manual_bootstrap][env_begin]")
+	fmt.Printf("RELAYER_GRPC=%s\n", relayerGRPC)
+	fmt.Printf("COSMOS_GRPC=%s\n", cosmosGRPC)
+	fmt.Printf("COSMOS_CHAIN_ID=%s\n", cosmosChainID)
+	fmt.Printf("ETH_RPC=%s\n", ethRPC)
+	fmt.Println()
+	fmt.Printf("ETH_CHAIN_ID=%s\n", ethChainID)
+	fmt.Printf("ETH_CLIENT_ID=%s\n", ethClientID)
+	fmt.Printf("COSMOS_CLIENT_ID=%s\n", cosmosClientID)
+	fmt.Println()
+	fmt.Printf("ICS20_ADDRESS=%s\n", s.contractAddresses.Ics20Transfer)
+	fmt.Printf("ERC20_ADDRESS=%s\n", s.contractAddresses.Erc20)
+	fmt.Printf("ICS26_ADDRESS=%s\n", s.contractAddresses.Ics26Router)
+	fmt.Println()
+	fmt.Printf("ETH_USER_ADDRESS=%s\n", ethSenderAddress)
+	fmt.Printf("ETH_USER_PRIVATE_KEY=%s\n", ethSenderPrivateKey)
+	fmt.Printf("COSMOS_USER_ADDRESS=%s\n", cosmosSenderAddress)
+	fmt.Printf("COSMOS_USER_MNEMONIC=%q\n", cosmosSenderMnemonic)
+	fmt.Printf("ETH_SUBMITTER_ADDRESS=%s\n", ethSubmitterAddress)
+	fmt.Printf("ETH_SUBMITTER_PRIVATE_KEY=%s\n", ethSubmitterPrivateKey)
+	fmt.Printf("COSMOS_SUBMITTER_ADDRESS=%s\n", cosmosSubmitterAddress)
+	fmt.Printf("COSMOS_SUBMITTER_MNEMONIC=%q\n", cosmosSubmitterMnemonic)
+	fmt.Println()
+	fmt.Println("[demo][manual_bootstrap][env_end]")
+
+	s.T().Logf(
+		"[demo][manual_bootstrap][next] component=test_runner command='just demo-eureka-manual-relay help'",
+	)
+	s.T().Logf(
+		"[demo][manual_bootstrap][hold] component=test_runner waiting_for=ctrl_c",
+	)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt)
+	defer signal.Stop(sigCh)
+
+	<-sigCh
+	s.T().Logf("[demo][manual_bootstrap][shutdown] component=test_runner reason=interrupt")
+}
+
 // DeployTest tests the deployment of the IbcEureka contracts
 func (s *IbcEurekaTestSuite) DeployTest(ctx context.Context, proofType types.SupportedProofType) {
 	s.SetupSuite(ctx, proofType)
@@ -594,6 +713,11 @@ func (s *IbcEurekaTestSuite) DeployTest(ctx context.Context, proofType types.Sup
 		s.Require().NotNil(info)
 		s.Require().Equal(simd.Config().ChainID, info.SourceChain.ChainId)
 		s.Require().Equal(eth.ChainID.String(), info.TargetChain.ChainId)
+		s.T().Logf(
+			"[demo][deploy][relayer_info] component=relayer_api step=01 direction=cosmos_to_eth src_chain=%s dst_chain=%s",
+			info.SourceChain.ChainId,
+			info.TargetChain.ChainId,
+		)
 	}))
 
 	s.Require().True(s.Run("Verify Eth to Cosmos Relayer Info", func() {
@@ -605,6 +729,11 @@ func (s *IbcEurekaTestSuite) DeployTest(ctx context.Context, proofType types.Sup
 		s.Require().NotNil(info)
 		s.Require().Equal(eth.ChainID.String(), info.SourceChain.ChainId)
 		s.Require().Equal(simd.Config().ChainID, info.TargetChain.ChainId)
+		s.T().Logf(
+			"[demo][deploy][relayer_info] component=relayer_api step=02 direction=eth_to_cosmos src_chain=%s dst_chain=%s",
+			info.SourceChain.ChainId,
+			info.TargetChain.ChainId,
+		)
 	}))
 }
 
@@ -650,6 +779,15 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 	ethereumUserAddress := crypto.PubkeyToAddress(s.key.PublicKey)
 	cosmosUserWallet := s.Cosmos.Users[0]
 	cosmosUserAddress := cosmosUserWallet.FormattedAddress()
+	s.T().Logf(
+		"[demo][eth_cosmos_roundtrip][start] component=test_runner step=01 eth_chain=%s cosmos_chain=%s src_client=%s dst_client=%s transfers=%d transfer_amount=%s",
+		eth.ChainID.String(),
+		simd.Config().ChainID,
+		testvalues.CustomClientID,
+		s.getEthLcClientIDOnCosmos(),
+		numOfTransfers,
+		transferAmount.String(),
+	)
 
 	ics20transferAbi, err := abi.JSON(strings.NewReader(ics20transfer.ContractABI))
 	s.Require().NoError(err)
@@ -711,6 +849,14 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 		s.Require().Equal(s.getEthLcClientIDOnCosmos(), sendPacket.DestClient)
 		s.Require().Equal(transfertypes.V1, sendPacket.Payloads[0].Version)
 		s.Require().Equal(transfertypes.EncodingABI, sendPacket.Payloads[0].Encoding)
+		s.T().Logf(
+			"[demo][eth_to_cosmos][send_packet] component=ethereum_source_sender step=02 tx_hash=%s sequence=%d src_client=%s dst_client=%s timeout=%d",
+			tx.Hash().Hex(),
+			sendPacket.Sequence,
+			sendPacket.SourceClient,
+			sendPacket.DestClient,
+			sendPacket.TimeoutTimestamp,
+		)
 
 		s.True(s.Run("Verify balances on Ethereum", func() {
 			// User balance on Ethereum
@@ -726,6 +872,11 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			escrowBalance, err := s.erc20Contract.BalanceOf(nil, escrowAddress)
 			s.Require().NoError(err)
 			s.Require().Equal(totalTransferAmount, escrowBalance)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][balance_after_send] component=ethereum_balance_query step=03 user_erc20=%s escrow_erc20=%s",
+				userBalance.String(),
+				escrowBalance.String(),
+			)
 		}))
 	}))
 
@@ -760,6 +911,12 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			ackTxHash, err = hex.DecodeString(resp.TxHash)
 			s.Require().NoError(err)
 			s.Require().NotEmpty(ackTxHash)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][recv_on_cosmos] component=cosmos_relayer_submitter step=04 tx_hash=%s src_client=%s dst_client=%s",
+				txHashHex(ackTxHash),
+				testvalues.CustomClientID,
+				s.getEthLcClientIDOnCosmos(),
+			)
 		}))
 
 		s.Require().True(s.Run("Verify balances on Cosmos chain", func() {
@@ -774,6 +931,12 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			s.Require().NotNil(resp.Balance)
 			s.Require().Equal(totalTransferAmount, resp.Balance.Amount.BigInt())
 			s.Require().Equal(denomOnCosmos.IBCDenom(), resp.Balance.Denom)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][balance_on_cosmos] component=cosmos_balance_query step=05 address=%s denom=%s amount=%s",
+				cosmosUserAddress,
+				resp.Balance.Denom,
+				resp.Balance.Amount.String(),
+			)
 		}))
 	}))
 
@@ -801,8 +964,15 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			s.T().Logf("Multicall ack %d packets gas used: %d", numOfTransfers, receipt.GasUsed)
 
 			// Verify the ack packet event exists
-			_, err = e2esuite.GetEvmEvent(receipt, s.ics26Contract.ParseAckPacket)
+			ackPacketEvent, err := e2esuite.GetEvmEvent(receipt, s.ics26Contract.ParseAckPacket)
 			s.Require().NoError(err)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][ack_on_ethereum] component=ethereum_relayer_submitter step=06 tx_hash=%s sequence=%d src_client=%s dst_client=%s",
+				receipt.TxHash.Hex(),
+				ackPacketEvent.Packet.Sequence,
+				ackPacketEvent.Packet.SourceClient,
+				ackPacketEvent.Packet.DestClient,
+			)
 		}))
 
 		s.Require().NoError(s.solidityFixtureGenerator.GenerateAndSaveSolidityFixture(
@@ -820,6 +990,11 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			escrowBalance, err := s.erc20Contract.BalanceOf(nil, escrowAddress)
 			s.Require().NoError(err)
 			s.Require().Equal(totalTransferAmount, escrowBalance)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][balance_after_ack] component=ethereum_balance_query step=07 user_erc20=%s escrow_erc20=%s",
+				userBalance.String(),
+				escrowBalance.String(),
+			)
 		}))
 	}))
 
@@ -864,6 +1039,13 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 
 		returnSendTxHash, err = hex.DecodeString(resp.TxHash)
 		s.Require().NoError(err)
+		s.T().Logf(
+			"[demo][cosmos_to_eth][send_packet] component=cosmos_source_sender step=08 tx_hash=%s sequence_start=1 src_client=%s dst_client=%s transfers=%d",
+			txHashHex(returnSendTxHash),
+			s.getEthLcClientIDOnCosmos(),
+			testvalues.CustomClientID,
+			numOfTransfers,
+		)
 
 		s.Require().True(s.Run("Verify balances on Cosmos chain", func() {
 			// User balance on Cosmos chain
@@ -908,6 +1090,13 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 
 			returnPacket = returnWriteAckEvent.Packet
 			returnAckTxHash = receipt.TxHash.Bytes()
+			s.T().Logf(
+				"[demo][cosmos_to_eth][recv_on_ethereum] component=ethereum_relayer_submitter step=09 tx_hash=%s sequence=%d src_client=%s dst_client=%s",
+				receipt.TxHash.Hex(),
+				returnPacket.Sequence,
+				returnPacket.SourceClient,
+				returnPacket.DestClient,
+			)
 		}))
 
 		s.Require().NoError(s.solidityFixtureGenerator.GenerateAndSaveSolidityFixture(
@@ -965,6 +1154,12 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			ackTxHash, err = hex.DecodeString(resp.TxHash)
 			s.Require().NoError(err)
 			s.Require().NotEmpty(ackTxHash)
+			s.T().Logf(
+				"[demo][cosmos_to_eth][ack_on_cosmos] component=cosmos_relayer_submitter step=10 tx_hash=%s src_client=%s dst_client=%s",
+				txHashHex(ackTxHash),
+				testvalues.CustomClientID,
+				s.getEthLcClientIDOnCosmos(),
+			)
 		}))
 
 		s.Require().True(s.Run("Verify commitments removed", func() {
@@ -977,6 +1172,12 @@ func (s *IbcEurekaTestSuite) ICS20TransferERC20TokenfromEthereumToCosmosAndBackT
 			}
 		}))
 	}))
+
+	s.T().Logf(
+		"[demo][eth_cosmos_roundtrip][complete] component=test_runner step=11 transfers=%d total_transfer_amount=%s",
+		numOfTransfers,
+		totalTransferAmount.String(),
+	)
 }
 
 func (s *IbcEurekaTestSuite) Test_ICS20TransferERC20TokenFromEthereumToCosmosAndBackFails() {
@@ -1198,6 +1399,14 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 	cosmosUserWallet := s.Cosmos.Users[0]
 	cosmosUserAddress := cosmosUserWallet.FormattedAddress()
 	sendMemo := "nativesend"
+	s.T().Logf(
+		"[demo][cosmos_eth_roundtrip][start] component=test_runner step=01 eth_chain=%s cosmos_chain=%s src_client=%s dst_client=%s transfer_amount=%s",
+		eth.ChainID.String(),
+		simd.Config().ChainID,
+		s.getEthLcClientIDOnCosmos(),
+		testvalues.CustomClientID,
+		transferAmount.String(),
+	)
 
 	var (
 		cosmosSendTxHash []byte
@@ -1239,6 +1448,16 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 
 		cosmosSendTxHash, err = hex.DecodeString(resp.TxHash)
 		s.Require().NoError(err)
+		sequence, err := cosmos.GetEventValue(resp.Events, channeltypesv2.EventTypeSendPacket, channeltypesv2.AttributeKeySequence)
+		s.Require().NoError(err)
+		s.T().Logf(
+			"[demo][cosmos_to_eth][send_packet] component=cosmos_source_sender step=02 tx_hash=%s sequence=%s src_client=%s dst_client=%s timeout=%d",
+			txHashHex(cosmosSendTxHash),
+			sequence,
+			msgSendPacket.SourceClient,
+			testvalues.CustomClientID,
+			msgSendPacket.TimeoutTimestamp,
+		)
 
 		s.Require().True(s.Run("Verify balances on Cosmos chain", func() {
 			// Check the balance of UserB
@@ -1281,6 +1500,13 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 
 			packet = ethReceiveAckEvent.Packet
 			ackTxHash = receipt.TxHash.Bytes()
+			s.T().Logf(
+				"[demo][cosmos_to_eth][recv_on_ethereum] component=ethereum_relayer_submitter step=03 tx_hash=%s sequence=%d src_client=%s dst_client=%s",
+				receipt.TxHash.Hex(),
+				packet.Sequence,
+				packet.SourceClient,
+				packet.DestClient,
+			)
 		}))
 
 		s.Require().NoError(s.solidityFixtureGenerator.GenerateAndSaveSolidityFixture(
@@ -1360,6 +1586,12 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 			ackTxHash, err = hex.DecodeString(resp.TxHash)
 			s.Require().NoError(err)
 			s.Require().NotEmpty(ackTxHash)
+			s.T().Logf(
+				"[demo][cosmos_to_eth][ack_on_cosmos] component=cosmos_relayer_submitter step=04 tx_hash=%s src_client=%s dst_client=%s",
+				txHashHex(ackTxHash),
+				testvalues.CustomClientID,
+				s.getEthLcClientIDOnCosmos(),
+			)
 		}))
 
 		s.Require().True(s.Run("Verify commitments removed", func() {
@@ -1416,6 +1648,14 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 		s.Require().Equal(s.getEthLcClientIDOnCosmos(), sendPacketEvent.Packet.DestClient)
 		s.Require().Equal(transfertypes.V1, sendPacketEvent.Packet.Payloads[0].Version)
 		s.Require().Equal(transfertypes.EncodingABI, sendPacketEvent.Packet.Payloads[0].Encoding)
+		s.T().Logf(
+			"[demo][eth_to_cosmos][send_packet] component=ethereum_source_sender step=05 tx_hash=%s sequence=%d src_client=%s dst_client=%s timeout=%d",
+			tx.Hash().Hex(),
+			sendPacketEvent.Packet.Sequence,
+			sendPacketEvent.Packet.SourceClient,
+			sendPacketEvent.Packet.DestClient,
+			sendPacketEvent.Packet.TimeoutTimestamp,
+		)
 
 		s.True(s.Run("Verify balances on Ethereum", func() {
 			userBalance, err := ibcERC20.BalanceOf(nil, ethereumUserAddress)
@@ -1458,6 +1698,12 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 			returnAckTxHash, err = hex.DecodeString(resp.TxHash)
 			s.Require().NoError(err)
 			s.Require().NotEmpty(returnAckTxHash)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][recv_on_cosmos] component=cosmos_relayer_submitter step=06 tx_hash=%s src_client=%s dst_client=%s",
+				txHashHex(returnAckTxHash),
+				testvalues.CustomClientID,
+				s.getEthLcClientIDOnCosmos(),
+			)
 		}))
 
 		s.Require().True(s.Run("Verify balances on Cosmos chain", func() {
@@ -1504,8 +1750,15 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 			s.Require().NoError(err)
 
 			// Verify the ack packet event exists
-			_, err = e2esuite.GetEvmEvent(receipt, s.ics26Contract.ParseAckPacket)
+			ackPacketEvent, err := e2esuite.GetEvmEvent(receipt, s.ics26Contract.ParseAckPacket)
 			s.Require().NoError(err)
+			s.T().Logf(
+				"[demo][eth_to_cosmos][ack_on_ethereum] component=ethereum_relayer_submitter step=07 tx_hash=%s sequence=%d src_client=%s dst_client=%s",
+				receipt.TxHash.Hex(),
+				ackPacketEvent.Packet.Sequence,
+				ackPacketEvent.Packet.SourceClient,
+				ackPacketEvent.Packet.DestClient,
+			)
 		}))
 
 		s.Require().True(s.Run("Verify commitment removed", func() {
@@ -1528,8 +1781,15 @@ func (s *IbcEurekaTestSuite) ICS20TransferNativeCosmosCoinsToEthereumAndBackTest
 			ics20TransferBalance, err := ibcERC20.BalanceOf(nil, ics20Address)
 			s.Require().NoError(err)
 			s.Require().Zero(ics20TransferBalance.Int64())
+			s.T().Logf(
+				"[demo][eth_to_cosmos][balance_after_ack] component=ethereum_balance_query step=08 eth_user=%s ics20_balance=%s",
+				userBalance.String(),
+				ics20TransferBalance.String(),
+			)
 		}))
 	}))
+
+	s.T().Logf("[demo][cosmos_eth_roundtrip][complete] component=test_runner step=09 transfer_amount=%s", transferAmount.String())
 }
 
 func (s *IbcEurekaTestSuite) Test_TimeoutPacketFromEth() {

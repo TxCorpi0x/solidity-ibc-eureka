@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	bip39 "github.com/cosmos/go-bip39"
 	"github.com/cosmos/gogoproto/proto"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -109,9 +110,16 @@ func (s *TestSuite) CreateAndFundCosmosUser(ctx context.Context, chain *cosmos.C
 // CreateAndFundCosmosUserWithBalance returns a new cosmos user with the given balance and funds it with the native chain denom.
 func (s *TestSuite) CreateAndFundCosmosUserWithBalance(ctx context.Context, chain *cosmos.CosmosChain, balance int64) ibc.Wallet {
 	cosmosUserFunds := sdkmath.NewInt(balance)
-	cosmosUsers := interchaintest.GetAndFundTestUsers(s.T(), ctx, s.T().Name(), cosmosUserFunds, chain)
+	entropy, err := bip39.NewEntropy(256)
+	s.Require().NoError(err)
 
-	return cosmosUsers[0]
+	mnemonic, err := bip39.NewMnemonic(entropy)
+	s.Require().NoError(err)
+
+	cosmosUser, err := interchaintest.GetAndFundTestUserWithMnemonic(ctx, s.T().Name(), mnemonic, cosmosUserFunds, chain)
+	s.Require().NoError(err)
+
+	return cosmosUser
 }
 
 // GetEvmEvent parses the logs in the given receipt and returns the first event that can be parsed
